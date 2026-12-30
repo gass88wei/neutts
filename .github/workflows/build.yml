@@ -91,26 +91,37 @@ jobs:
           find "$STAGE/runtime/pylibs" -maxdepth 1 -mindepth 1 | head -20
           du -sh "$STAGE/runtime"
 
-      - name: Download NeuTTS Mini 1 weights from Hugging Face (gated repo, needs HF_TOKEN secret)
+      - name: Download NeuTTS Mini 1 weights (ModelScope mirror, sha256-pinned)
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           set -euo pipefail
-          if [ -z "${HF_TOKEN:-}" ]; then
-            echo "::error::缺少仓库 secret HF_TOKEN：neuphonic/neutts-mini-1 是 gated 仓库。请先在 Hugging Face 模型页接受 NeuTTS Open License v1.1，再把 read token 设为仓库 secret HF_TOKEN"
-            exit 1
-          fi
-          STAGE="bundle/${BUNDLE_NAME}"
-          M="$STAGE/models"
-          BASE="https://huggingface.co/neuphonic/neutts-mini-1/resolve/${MODEL_REPO_REV}"
+          M="bundle/${BUNDLE_NAME}/models"
+          MS="https://www.modelscope.cn/models/neuphonic/neutts-mini-1/resolve/master"
+          HF="https://huggingface.co/neuphonic/neutts-mini-1/resolve/${MODEL_REPO_REV}"
           mkdir -p "$M/licenses"
+          download() {
+            local rel="$1"
+            local out="$M/$rel"
+            mkdir -p "$(dirname "$out")"
+            if curl -fsSL --retry 4 --retry-delay 5 --retry-all-errors -o "$out" "$MS/$rel"; then
+              echo "downloaded $rel from ModelScope"
+              return 0
+            fi
+            if [ -n "${HF_TOKEN:-}" ]; then
+              if curl -fsSL --retry 4 --retry-delay 5 --retry-all-errors \
+                   -H "Authorization: Bearer ${HF_TOKEN}" -o "$out" "$HF/$rel"; then
+                echo "downloaded $rel from Hugging Face (fallback)"
+                return 0
+              fi
+            fi
+            echo "::error::download failed: $rel (ModelScope mirror failed, HF fallback unavailable or failed)"
+            return 1
+          }
           for f in neutts-backbone-q8_0.gguf neutts-decoder-q8_0.gguf neutts-voice-encoder-q8_0.gguf \
-                   LICENSE THIRD_PARTY_NOTICES.md; do
-            echo "downloading $f"
-            curl -fsSL --retry 3 --retry-delay 5 -H "Authorization: Bearer ${HF_TOKEN}" -o "$M/$f" "$BASE/$f"
+                   LICENSE THIRD_PARTY_NOTICES.md licenses/Apache-2.0.txt; do
+            download "$f"
           done
-          curl -fsSL --retry 3 --retry-delay 5 -H "Authorization: Bearer ${HF_TOKEN}" \
-            -o "$M/licenses/Apache-2.0.txt" "$BASE/licenses/Apache-2.0.txt"
           ls -lh "$M"
 
       - name: Verify model weights against pinned sha256
