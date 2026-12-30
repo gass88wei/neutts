@@ -528,6 +528,7 @@
     var mode = window.__NEUTTS_SELFTEST;
     if (!mode || typeof window.neuttsReport !== 'function') return;
     var report = function (o) { window.neuttsReport(JSON.stringify(o)); };
+    var paintNote = '';
     if (mode === 'ui') {
       report({ ok: document.title === 'NeuTTS 本地语音' && !!$('speak'), mode: mode, title: document.title });
       return;
@@ -547,7 +548,7 @@
           return {
             ok: head === 'RIFF' && bin.length > 8000 && words > 0,
             voice: pick.id, lang: pick.language, bytes: bin.length, words: words, head: head,
-            audio: data.audio || ''
+            audio: data.audio || '', raw: data
           };
         });
       });
@@ -567,12 +568,30 @@
           var clean = function (r) {
             return { ok: r.ok, voice: r.voice, lang: r.lang, bytes: r.bytes, words: r.words, head: r.head };
           };
+          var renderOk = false, painted = 0;
+          try {
+            setResult(zhRes.raw);
+            var cv = $('wave');
+            var pixels = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+            for (var i = 3; i < pixels.length; i += 4) {
+              if (pixels[i] !== 0) painted++;
+            }
+            renderOk = state.samples.length > 0 && state.words.length === zhRes.words &&
+              painted > 0 && $('result').hidden === false && !!state.audioB64;
+          } catch (renderErr) {
+            paintNote = String(renderErr);
+            renderOk = false;
+          }
           if (typeof window.neuttsSaveWav !== 'function') {
             report({ ok: false, mode: mode, zh: clean(zhRes), ja: clean(jaRes), error: '缺少保存绑定 neuttsSaveWav' });
             return;
           }
-          return window.neuttsSaveWav('neutts-selftest-' + Date.now() + '.wav', jaRes.audio).then(function (path) {
-            report({ ok: zhRes.ok && jaRes.ok && !!path, mode: mode, zh: clean(zhRes), ja: clean(jaRes), saved: String(path) });
+          return window.neuttsSaveWav('neutts-selftest-' + Date.now() + '.wav', zhRes.audio).then(function (path) {
+            report({
+              ok: zhRes.ok && jaRes.ok && renderOk && !!path, mode: mode,
+              zh: clean(zhRes), ja: clean(jaRes), words: state.words.length,
+              painted: painted, renderOk: renderOk, paintError: paintNote, saved: String(path)
+            });
           });
         });
       });
