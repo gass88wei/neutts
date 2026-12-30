@@ -105,7 +105,7 @@ jobs:
           BASE="https://huggingface.co/neuphonic/neutts-mini-1/resolve/${MODEL_REPO_REV}"
           mkdir -p "$M/licenses"
           for f in neutts-backbone-q8_0.gguf neutts-decoder-q8_0.gguf neutts-voice-encoder-q8_0.gguf \
-                   LICENSE THIRD_PARTY_NOTICES.md SHA256SUMS; do
+                   LICENSE THIRD_PARTY_NOTICES.md; do
             echo "downloading $f"
             curl -fsSL --retry 3 --retry-delay 5 -H "Authorization: Bearer ${HF_TOKEN}" -o "$M/$f" "$BASE/$f"
           done
@@ -113,7 +113,7 @@ jobs:
             -o "$M/licenses/Apache-2.0.txt" "$BASE/licenses/Apache-2.0.txt"
           ls -lh "$M"
 
-      - name: Verify model weights against repository SHA256SUMS
+      - name: Verify model weights against pinned sha256
         run: bash scripts/verify-models.sh "bundle/${BUNDLE_NAME}/models"
 
       - name: Pack release tarball + checksum
@@ -167,7 +167,7 @@ jobs:
         run: |
           set -euo pipefail
           RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build.yml \
-            --event push --branch main --status success --limit 1 \
+            --branch main --status success --limit 1 \
             --json databaseId --jq '.[0].databaseId')
           if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
             echo "::error::找不到 main 上成功的构建，请先把 main 推上去并等 Build & Release 跑绿"
@@ -189,7 +189,7 @@ jobs:
           github-token: ${{ github.token }}
           path: release-assets
 
-      - name: Re-verify release artifact (checksum + binary guards + model hashes)
+      - name: Re-verify release artifact (tarball checksum + binary guards + model sha256)
         run: |
           set -euo pipefail
           cd release-assets
