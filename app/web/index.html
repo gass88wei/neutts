@@ -224,14 +224,27 @@
       report({ ok: document.title === 'NeuTTS 本地语音' && !!$('speak'), mode: mode, title: document.title });
       return;
     }
-    fetch('/api/synthesize', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: '你好，欢迎使用本地语音合成。', language: 'zh', voice: 'mei' })
-    }).then(function (r) {
-      return r.arrayBuffer().then(function (buf) {
-        var head = new TextDecoder().decode(new Uint8Array(buf.slice(0, 4)));
-        report({ ok: r.ok && head === 'RIFF' && buf.byteLength > 8000, mode: mode, status: r.status, bytes: buf.byteLength, magic: head });
+    fetch('/api/voices').then(function (r) { return r.json(); }).then(function (data) {
+      var voices = (data && data.voices) || [];
+      var pick = voices.filter(function (v) { return v.language === 'zh'; })[0] || voices[0];
+      if (!pick) throw new Error('没有可用音色');
+      var text = pick.language === 'zh'
+        ? '你好，欢迎使用本地语音合成。'
+        : 'Hello, this is a local speech synthesis test.';
+      return fetch('/api/synthesize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: text, language: pick.language, voice: pick.id })
+      }).then(function (r) {
+        return r.arrayBuffer().then(function (buf) {
+          var bytes = new Uint8Array(buf);
+          var head = new TextDecoder().decode(bytes.slice(0, 4));
+          if (!r.ok) {
+            report({ ok: false, mode: mode, status: r.status, voice: pick.id, body: new TextDecoder().decode(bytes).slice(0, 200) });
+            return;
+          }
+          report({ ok: head === 'RIFF' && buf.byteLength > 8000, mode: mode, status: r.status, voice: pick.id, bytes: buf.byteLength, magic: head });
+        });
       });
     }).catch(function (e) {
       report({ ok: false, mode: mode, error: String(e) });
