@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"crypto/rand"
 	"embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -102,6 +103,10 @@ func main() {
 	defer w.Destroy()
 	w.SetTitle(appTitle)
 	w.SetSize(980, 800, webview.HintNone)
+
+	if err := w.Bind("neuttsSaveWav", saveWav); err != nil {
+		log.Fatalf("绑定保存回调失败: %v", err)
+	}
 
 	var (
 		reportMu sync.Mutex
@@ -289,6 +294,58 @@ func newProxy(target *url.URL, token string) http.Handler {
 		r.Header.Set("X-Neutts-Token", token)
 		proxy.ServeHTTP(w, r)
 	})
+}
+
+// saveWav writes the synthesized WAV into the user's download folder and
+// returns the absolute path. WebKitGTK's webview shell has no download
+// handler, so the page calls this binding instead of a download link.
+func saveWav(name, encoded string) (string, error) {
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", fmt.Errorf("音频数据解码失败: %w", err)
+	}
+	if len(data) < 44 || string(data[:4]) != "RIFF" {
+		return "", errors.New("音频数据无效")
+	}
+	dir := downloadDir()
+	name = filepath.Base(strings.TrimSpace(name))
+	if name == "" || name == "." || name == string(filepath.Separator) {
+		name = "neutts.wav"
+	}
+	if !strings.HasSuffix(strings.ToLower(name), ".wav") {
+		name += ".wav"
+	}
+	path := filepath.Join(dir, name)
+	for i := 1; ; i++ {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			break
+		}
+		ext := filepath.Ext(name)
+		path = filepath.Join(dir, fmt.Sprintf("%s-%d%s", strings.TrimSuffix(name, ext), i, ext))
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return "", fmt.Errorf("写入文件失败: %w", err)
+	}
+	return path, nil
+}
+
+func downloadDir() string {
+	if out, err := exec.Command("xdg-user-dir", "DOWNLOAD").Output(); err == nil {
+		p := strings.TrimSpace(string(out))
+		if p != "" && p != os.Getenv("HOME") {
+			if st, err := os.Stat(p); err == nil && st.IsDir() {
+				return p
+			}
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		downloads := filepath.Join(home, "Downloads")
+		if st, err := os.Stat(downloads); err == nil && st.IsDir() {
+			return downloads
+		}
+		return home
+	}
+	return os.TempDir()
 }
 
 func writeJSONError(w http.ResponseWriter, status int, msg string) {

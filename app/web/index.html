@@ -98,6 +98,7 @@
     border-radius: 8px;
     background: #fff;
   }
+  .download { font-weight: 400; }
   .download:hover { background: #f0f6ff; }
   .wave {
     display: block;
@@ -168,7 +169,7 @@
       <div class="result-head">
         <button id="play" type="button" class="ghost">▶ 播放</button>
         <span id="dur" class="status"></span>
-        <a id="download" class="download" download="neutts.wav">下载 WAV</a>
+        <button id="download" class="download" type="button">下载 WAV</button>
       </div>
       <canvas id="wave" class="wave"></canvas>
       <div id="words" class="words"></div>
@@ -186,7 +187,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var state = {
     voices: [], languages: [], busy: false,
-    url: '', samples: null, peaks: null,
+    url: '', audioB64: '', samples: null, peaks: null,
     duration: 0, words: [], activeIndex: -1, raf: 0
   };
 
@@ -402,7 +403,7 @@
     });
     state.activeIndex = -1;
     state.peaks = null;
-    $('download').href = state.url;
+    state.audioB64 = data.audio || '';
     $('dur').textContent = state.duration.toFixed(2) + ' 秒 · ' + state.words.length + ' 个词';
     renderWords();
     $('result').hidden = false;
@@ -447,6 +448,30 @@
       $('speak').disabled = false;
     });
   }
+
+  $('download').addEventListener('click', function () {
+    if (!state.audioB64) return;
+    var d = new Date();
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    var name = 'neutts-' + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' +
+      p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds()) + '.wav';
+    if (typeof window.neuttsSaveWav === 'function') {
+      setStatus('正在保存…');
+      window.neuttsSaveWav(name, state.audioB64).then(function (path) {
+        setStatus('已保存到 ' + path);
+      }).catch(function (e) {
+        setStatus('保存失败：' + (e && e.message ? e.message : String(e)), true);
+      });
+      return;
+    }
+    var a = document.createElement('a');
+    a.href = state.url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setStatus('已开始下载 ' + name);
+  });
 
   $('speak').addEventListener('click', speak);
   $('lang').addEventListener('change', fillVoices);
@@ -521,7 +546,8 @@
           var words = (data.words || []).length;
           return {
             ok: head === 'RIFF' && bin.length > 8000 && words > 0,
-            voice: pick.id, lang: pick.language, bytes: bin.length, words: words, head: head
+            voice: pick.id, lang: pick.language, bytes: bin.length, words: words, head: head,
+            audio: data.audio || ''
           };
         });
       });
@@ -538,7 +564,16 @@
           return;
         }
         return synth(ja, 'こんにちは、これはテストです。').then(function (jaRes) {
-          report({ ok: zhRes.ok && jaRes.ok, mode: mode, zh: zhRes, ja: jaRes });
+          var clean = function (r) {
+            return { ok: r.ok, voice: r.voice, lang: r.lang, bytes: r.bytes, words: r.words, head: r.head };
+          };
+          if (typeof window.neuttsSaveWav !== 'function') {
+            report({ ok: false, mode: mode, zh: clean(zhRes), ja: clean(jaRes), error: '缺少保存绑定 neuttsSaveWav' });
+            return;
+          }
+          return window.neuttsSaveWav('neutts-selftest-' + Date.now() + '.wav', jaRes.audio).then(function (path) {
+            report({ ok: zhRes.ok && jaRes.ok && !!path, mode: mode, zh: clean(zhRes), ja: clean(jaRes), saved: String(path) });
+          });
         });
       });
     }).catch(function (e) {
