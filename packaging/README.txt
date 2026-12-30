@@ -1,0 +1,39 @@
+NeuTTS 本地语音 — Linux x86_64 便携包
+=====================================
+开箱即用：不需要安装 Python、Node、pip 或下载模型，解压即可运行。
+
+运行环境
+--------
+Linux x86_64 桌面，需系统自带 GTK 3 与 WebKitGTK 4.1（绝大多数桌面发行版已预装）。
+Debian/Ubuntu 系若缺失，可安装： sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0
+音频播放使用 WebKitGTK 自带的 GStreamer 播放 WAV（通常已随桌面环境安装）。
+
+启动
+----
+  tar -xzf neutts-linux-x64.tar.gz
+  cd neutts-linux-x64
+  ./neutts-app
+
+首次打开会加载模型（约几秒），之后即可输入文字、选择语言与音色并合成播放。
+合成期间不需要联网，文字与音频不会离开本机。
+
+自检（可选）
+------------
+  ./neutts-app --selftest-ui   仅验证原生窗口与内嵌页面
+  ./neutts-app --selftest      端到端自检：启动引擎并合成一句话
+
+目录内容
+--------
+  neutts-app           Go + WebKitGTK 原生窗口程序（内嵌界面）
+  engine/server.py     本地 HTTP 引擎（调用官方 neutts 2.1.0 包）
+  runtime/python       Python 3.12 运行时（python-build-standalone）
+  runtime/pylibs       已安装的依赖（neutts、numpy、soundfile 等）
+  models/              NeuTTS Mini 1 权重（backbone / decoder / voice encoder）及许可证
+
+许可与合规
+----------
+  * 模型权重、运行时数据与生成音频受 NeuTTS Open License v1.1 约束，全文见 models/LICENSE。
+    年收入达到 1,000,000 美元及以上的主体商用需另行取得授权。
+  * 第三人许可与声明见 models/THIRD_PARTY_NOTICES.md 与 models/licenses/。
+  * 本程序已关闭官方遥测（NEUTTS_TELEMETRY=0）。
+  * 请勿用合成语音冒充他人、误导或伤害他人；仅克隆你拥有合法权利的声音。

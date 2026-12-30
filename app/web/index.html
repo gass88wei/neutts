@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NeuTTS 本地语音</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, "Segoe UI", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: #f4f5f7;
+    color: #1f2328;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 28px 20px 36px; }
+  header { margin-bottom: 18px; }
+  h1 { margin: 0 0 4px; font-size: 22px; font-weight: 600; }
+  .sub { margin: 0; color: #6a737d; font-size: 13px; }
+  .card {
+    background: #fff;
+    border: 1px solid #e3e6ea;
+    border-radius: 12px;
+    padding: 18px;
+    box-shadow: 0 1px 2px rgba(31, 35, 40, 0.04);
+  }
+  label { display: block; font-size: 13px; color: #57606a; margin-bottom: 6px; }
+  textarea {
+    width: 100%;
+    resize: vertical;
+    min-height: 132px;
+    padding: 10px 12px;
+    font: inherit;
+    font-size: 15px;
+    line-height: 1.6;
+    border: 1px solid #d0d7de;
+    border-radius: 8px;
+    outline: none;
+    background: #fff;
+    color: inherit;
+  }
+  textarea:focus, select:focus { border-color: #2f81f7; box-shadow: 0 0 0 3px rgba(47, 129, 247, 0.15); }
+  .meta { display: flex; justify-content: space-between; font-size: 12px; color: #8b949e; margin-top: 4px; }
+  .meta .over { color: #cf222e; }
+  .row { display: flex; gap: 12px; margin-top: 14px; }
+  .field { flex: 1; min-width: 0; }
+  select {
+    width: 100%;
+    height: 36px;
+    padding: 0 10px;
+    font: inherit;
+    font-size: 14px;
+    border: 1px solid #d0d7de;
+    border-radius: 8px;
+    background: #fff;
+    color: inherit;
+    outline: none;
+  }
+  .actions { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
+  button {
+    height: 38px;
+    padding: 0 18px;
+    font: inherit;
+    font-size: 14px;
+    font-weight: 500;
+    border: 1px solid #1f6feb;
+    border-radius: 8px;
+    background: #1f6feb;
+    color: #fff;
+    cursor: pointer;
+  }
+  button:hover { background: #1a63d4; }
+  button:disabled { background: #8cbbf7; border-color: #8cbbf7; cursor: default; }
+  .status { font-size: 13px; color: #57606a; }
+  .status.error { color: #cf222e; }
+  audio { width: 100%; margin-top: 14px; }
+  footer { margin-top: 14px; font-size: 12px; color: #8b949e; line-height: 1.7; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>NeuTTS 本地语音</h1>
+    <p class="sub">NeuTTS Mini 1 · 完全离线运行 · 文字与音频不出本机</p>
+  </header>
+  <section class="card">
+    <label for="text">要朗读的文字</label>
+    <textarea id="text" maxlength="2000" placeholder="输入要朗读的文字，例如：你好，这是一段完全在本机合成的语音。"></textarea>
+    <div class="meta"><span id="count">0 / 2000</span><span>单次音频上限约 30 秒，长文本会自动按句切分</span></div>
+    <div class="row">
+      <div class="field">
+        <label for="lang">语言</label>
+        <select id="lang"></select>
+      </div>
+      <div class="field">
+        <label for="voice">音色</label>
+        <select id="voice"></select>
+      </div>
+    </div>
+    <div class="actions">
+      <button id="speak" type="button">合成并播放</button>
+      <span id="status" class="status">正在加载引擎…</span>
+    </div>
+    <audio id="player" controls></audio>
+  </section>
+  <footer>
+    模型权重依 NeuTTS Open License v1.1 使用；请勿用合成语音冒充他人或误导他人。
+  </footer>
+</main>
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var state = { voices: [], languages: [] };
+  var busy = false;
+
+  function setStatus(msg, isError) {
+    var el = $('status');
+    el.textContent = msg;
+    el.classList.toggle('error', !!isError);
+  }
+
+  function updateCount() {
+    var el = $('count');
+    var n = $('text').value.length;
+    el.textContent = n + ' / 2000';
+    el.classList.toggle('over', n >= 2000);
+  }
+
+  function fillVoices() {
+    var lang = $('lang').value;
+    var sel = $('voice');
+    var prev = sel.value;
+    sel.innerHTML = '';
+    var list = state.voices.filter(function (v) { return v.language === lang; });
+    if (!list.length) list = state.voices;
+    list.forEach(function (v) {
+      var o = document.createElement('option');
+      o.value = v.id;
+      o.textContent = v.label || v.id;
+      sel.appendChild(o);
+    });
+    if (list.some(function (v) { return v.id === prev; })) sel.value = prev;
+  }
+
+  function loadMeta() {
+    return fetch('/api/voices').then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function (data) {
+      state.voices = data.voices || [];
+      state.languages = data.languages || [];
+      var langSel = $('lang');
+      langSel.innerHTML = '';
+      state.languages.forEach(function (l) {
+        var o = document.createElement('option');
+        o.value = l.code;
+        o.textContent = l.name;
+        langSel.appendChild(o);
+      });
+      var codes = state.languages.map(function (l) { return l.code; });
+      langSel.value = codes.indexOf('zh') >= 0 ? 'zh' : (codes[0] || 'en');
+      fillVoices();
+      setStatus('就绪');
+    }).catch(function (e) {
+      setStatus('引擎不可用：' + (e && e.message ? e.message : String(e)), true);
+    });
+  }
+
+  function speak() {
+    if (busy) return;
+    var text = $('text').value.trim();
+    if (!text) { setStatus('请先输入要朗读的文字', true); return; }
+    busy = true;
+    $('speak').disabled = true;
+    var started = Date.now();
+    setStatus('正在合成…');
+    fetch('/api/synthesize', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: text, voice: $('voice').value, language: $('lang').value })
+    }).then(function (r) {
+      if (!r.ok) {
+        return r.text().then(function (t) {
+          var msg = 'HTTP ' + r.status;
+          try { var j = JSON.parse(t); if (j && j.error) msg = j.error; } catch (_) {}
+          throw new Error(msg);
+        });
+      }
+      return r.arrayBuffer();
+    }).then(function (buf) {
+      var blob = new Blob([buf], { type: 'audio/wav' });
+      var player = $('player');
+      if (player.dataset.url) URL.revokeObjectURL(player.dataset.url);
+      var url = URL.createObjectURL(blob);
+      player.dataset.url = url;
+      player.src = url;
+      var secs = ((Date.now() - started) / 1000).toFixed(1);
+      setStatus('合成完成，用时 ' + secs + ' 秒');
+      var p = player.play();
+      if (p && p.catch) p.catch(function () {});
+    }).catch(function (e) {
+      setStatus('合成失败：' + (e && e.message ? e.message : String(e)), true);
+    }).then(function () {
+      busy = false;
+      $('speak').disabled = false;
+    });
+  }
+
+  $('speak').addEventListener('click', speak);
+  $('lang').addEventListener('change', fillVoices);
+  $('text').addEventListener('input', updateCount);
+  $('text').addEventListener('keydown', function (e) {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') speak();
+  });
+
+  loadMeta();
+
+  (function selftest() {
+    var mode = window.__NEUTTS_SELFTEST;
+    if (!mode || typeof window.neuttsReport !== 'function') return;
+    var report = function (o) { window.neuttsReport(JSON.stringify(o)); };
+    if (mode === 'ui') {
+      report({ ok: document.title === 'NeuTTS 本地语音' && !!$('speak'), mode: mode, title: document.title });
+      return;
+    }
+    fetch('/api/synthesize', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: '你好，欢迎使用本地语音合成。', language: 'zh', voice: 'mei' })
+    }).then(function (r) {
+      return r.arrayBuffer().then(function (buf) {
+        var head = new TextDecoder().decode(new Uint8Array(buf.slice(0, 4)));
+        report({ ok: r.ok && head === 'RIFF' && buf.byteLength > 8000, mode: mode, status: r.status, bytes: buf.byteLength, magic: head });
+      });
+    }).catch(function (e) {
+      report({ ok: false, mode: mode, error: String(e) });
+    });
+  })();
+})();
+</script>
+</body>
+</html>
