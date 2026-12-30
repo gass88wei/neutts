@@ -118,13 +118,29 @@ jobs:
             echo "::error::download failed: $rel (ModelScope mirror failed, HF fallback unavailable or failed)"
             return 1
           }
-          for f in neutts-backbone-q8_0.gguf neutts-decoder-q8_0.gguf neutts-voice-encoder-q8_0.gguf \
-                   LICENSE THIRD_PARTY_NOTICES.md licenses/Apache-2.0.txt; do
-            download "$f"
+          files=(
+            neutts-backbone-q8_0.gguf neutts-decoder-q8_0.gguf neutts-voice-encoder-q8_0.gguf
+            LICENSE THIRD_PARTY_NOTICES.md licenses/Apache-2.0.txt
+            japanese/COPYING japanese/char.bin japanese/left-id.def japanese/matrix.bin
+            japanese/pos-id.def japanese/rewrite.def japanese/right-id.def japanese/sys.dic
+            japanese/unk.dic
+          )
+          pids=()
+          for f in "${files[@]}"; do
+            download "$f" &
+            pids+=($!)
           done
-          ls -lh "$M"
+          fail=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || fail=1
+          done
+          if [ "$fail" -ne 0 ]; then
+            echo "::error::some model files failed to download"
+            exit 1
+          fi
+          ls -lh "$M" "$M/japanese"
 
-      - name: Verify model weights against pinned sha256
+      - name: Verify model weights and Japanese dictionary against pinned sha256
         run: bash scripts/verify-models.sh "bundle/${BUNDLE_NAME}/models"
 
       - name: Pack release tarball + checksum
@@ -139,6 +155,7 @@ jobs:
           test -f "$STAGE/models/neutts-backbone-q8_0.gguf"
           test -f "$STAGE/models/neutts-decoder-q8_0.gguf"
           test -f "$STAGE/models/neutts-voice-encoder-q8_0.gguf"
+          test -f "$STAGE/models/japanese/sys.dic"
           test -s "$STAGE/models/LICENSE"
           mkdir -p out
           tar -C bundle -czf "out/${BUNDLE_NAME}.tar.gz" "$BUNDLE_NAME"
@@ -215,6 +232,7 @@ jobs:
           test -x "$B/runtime/python/bin/python3"
           test -s "$B/models/LICENSE"
           test -s "$B/models/licenses/Apache-2.0.txt"
+          test -s "$B/models/japanese/sys.dic"
           echo "release artifact verified"
 
       - name: Create GitHub Release
@@ -242,11 +260,12 @@ jobs:
           - `neutts-app`：Go + WebKitGTK 窗口程序，界面已内嵌
           - `engine/`：本地 HTTP 引擎，调用官方 `neutts` 2.1.0
           - `runtime/`：Python 3.12（python-build-standalone）+ 预装依赖
-          - `models/`：NeuTTS Mini 1 权重（backbone 54 MB / decoder 24 MB / voice encoder 49 MB）及许可证
+          - `models/`：NeuTTS Mini 1 权重（backbone 54 MB / decoder 24 MB / voice encoder 49 MB）、日语词典（约 103 MB）及许可证
 
           ## 说明
 
-          - 9 种语言（中英法德西葡意韩日；日语词典未随包附带，默认不含日语）、20 个内置音色
+          - 9 种语言（中英法德西葡意韩日，日语词典已随包附带）、20 个内置音色
+          - 合成后显示波形与逐词时间戳（可点词或点波形跳转播放），支持下载 WAV
           - 单次音频上限约 30 秒，长文本自动按句切分
           - 模型权重依 NeuTTS Open License v1.1 分发（年收入 100 万美元及以上商用需另行授权），详见包内 `models/LICENSE`
           - 校验：`sha256sum -c neutts-linux-x64.tar.gz.sha256`

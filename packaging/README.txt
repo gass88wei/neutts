@@ -17,6 +17,13 @@ Debian/Ubuntu 系若缺失，可安装： sudo apt install libgtk-3-0 libwebkit2
 首次打开会加载模型（约几秒），之后即可输入文字、选择语言与音色并合成播放。
 合成期间不需要联网，文字与音频不会离开本机。
 
+合成结果
+--------
+  * 波形图：合成后显示，点击波形任意位置可从该处播放
+  * 逐词时间戳：每个词标出起止时间，点击词即从该词开始播放
+  * 下载 WAV：把合成结果另存为 WAV 文件
+  * 语言：中文、英语、日语、韩语、法语、德语、西班牙语、葡萄牙语、意大利语（共 9 种，20 个内置音色）
+
 自检（可选）
 ------------
   ./neutts-app --selftest-ui   仅验证原生窗口与内嵌页面
@@ -28,7 +35,7 @@ Debian/Ubuntu 系若缺失，可安装： sudo apt install libgtk-3-0 libwebkit2
   engine/server.py     本地 HTTP 引擎（调用官方 neutts 2.1.0 包）
   runtime/python       Python 3.12 运行时（python-build-standalone）
   runtime/pylibs       已安装的依赖（neutts、numpy、soundfile 等）
-  models/              NeuTTS Mini 1 权重（backbone / decoder / voice encoder）及许可证
+  models/              NeuTTS Mini 1 权重（backbone / decoder / voice encoder）、日语词典（japanese/）及许可证
 
 许可与合规
 ----------

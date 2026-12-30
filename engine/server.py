@@ -5,6 +5,7 @@ Serves /api/health, /api/voices and /api/synthesize on 127.0.0.1, using the
 official `neutts` package with local model files. Requires X-Neutts-Token on
 every request (set by the Go shell)."""
 import argparse
+import base64
 import io
 import json
 import os
@@ -61,17 +62,31 @@ def to_wav(audio):
 
 
 def synthesize(text, voice, language):
+    """Return (audio, words); words carry start/end seconds, shifted per split piece."""
     pieces = split_text(text, language)
     if not pieces:
         raise ValueError("没有可朗读的文字")
     chunks = []
+    words = []
+    offset = 0.0
     with LOCK:
         for piece in pieces:
-            audio = TTS.infer(piece, speaker=voice, language=language)
-            chunks.append(np.asarray(audio, dtype=np.float32))
-    if len(chunks) == 1:
-        return chunks[0]
-    return np.concatenate(chunks)
+            audio, parts = TTS.infer_with_words(piece, speaker=voice, language=language)
+            arr = np.asarray(audio, dtype=np.float32)
+            for word in parts:
+                if not getattr(word, "spoken", True):
+                    continue
+                words.append(
+                    {
+                        "text": word.text,
+                        "start": round(offset + float(word.start), 2),
+                        "end": round(offset + float(word.end), 2),
+                    }
+                )
+            offset += len(arr) / SAMPLE_RATE
+            chunks.append(arr)
+    audio = chunks[0] if len(chunks) == 1 else np.concatenate(chunks)
+    return audio, words
 
 
 def base_language(tag):
@@ -155,7 +170,7 @@ class Handler(BaseHTTPRequestHandler):
             )
 
         try:
-            audio = synthesize(text, voice, language)
+            audio, words = synthesize(text, voice, language)
         except ValueError as error:
             return self._send_error_json(400, str(error))
         except Exception as error:  # noqa: BLE001
@@ -163,11 +178,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_error_json(500, f"合成失败：{error}")
 
         wav = to_wav(audio)
-        self.send_response(200)
-        self.send_header("Content-Type", "audio/wav")
-        self.send_header("Content-Length", str(len(wav)))
-        self.end_headers()
-        self.wfile.write(wav)
+        self._send_json(
+            200,
+            {
+                "sample_rate": SAMPLE_RATE,
+                "duration": round(len(audio) / SAMPLE_RATE, 2),
+                "audio": base64.b64encode(wav).decode("ascii"),
+                "words": words,
+            },
+        )
 
 
 class Server(ThreadingHTTPServer):

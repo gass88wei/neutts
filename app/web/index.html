@@ -7,13 +7,14 @@
 <style>
   :root { color-scheme: light; }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body {
     margin: 0;
     font-family: -apple-system, "Segoe UI", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
     background: #f4f5f7;
     color: #1f2328;
   }
-  main { max-width: 760px; margin: 0 auto; padding: 28px 20px 36px; }
+  main { max-width: 820px; margin: 0 auto; padding: 28px 20px 36px; }
   header { margin-bottom: 18px; }
   h1 { margin: 0 0 4px; font-size: 22px; font-weight: 600; }
   .sub { margin: 0; color: #6a737d; font-size: 13px; }
@@ -73,7 +74,69 @@
   button:disabled { background: #8cbbf7; border-color: #8cbbf7; cursor: default; }
   .status { font-size: 13px; color: #57606a; }
   .status.error { color: #cf222e; }
-  audio { width: 100%; margin-top: 14px; }
+  .result { margin-top: 16px; padding-top: 14px; border-top: 1px solid #eef0f3; }
+  .result-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+  .ghost {
+    height: 34px;
+    padding: 0 14px;
+    background: #fff;
+    color: #1f6feb;
+    border: 1px solid #1f6feb;
+    font-size: 13px;
+  }
+  .ghost:hover { background: #f0f6ff; }
+  .download {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    height: 34px;
+    padding: 0 14px;
+    font-size: 13px;
+    color: #1f6feb;
+    text-decoration: none;
+    border: 1px solid #1f6feb;
+    border-radius: 8px;
+    background: #fff;
+  }
+  .download:hover { background: #f0f6ff; }
+  .wave {
+    display: block;
+    width: 100%;
+    height: 96px;
+    background: #fafbfc;
+    border: 1px solid #e3e6ea;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .words {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-height: 172px;
+    overflow-y: auto;
+    margin-top: 10px;
+    padding: 2px;
+  }
+  .word {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    height: auto;
+    padding: 4px 8px;
+    font: inherit;
+    font-weight: 400;
+    background: #fff;
+    color: inherit;
+    border: 1px solid #d0d7de;
+    border-radius: 8px;
+  }
+  .word:hover { background: #f0f6ff; border-color: #1f6feb; }
+  .word .w { font-size: 14px; line-height: 1.3; }
+  .word .t { font-size: 11px; color: #8b949e; font-variant-numeric: tabular-nums; }
+  .word.active { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+  .word.active .t { color: #dbeafe; }
+  .hint { margin: 8px 0 0; font-size: 12px; color: #8b949e; }
   footer { margin-top: 14px; font-size: 12px; color: #8b949e; line-height: 1.7; }
 </style>
 </head>
@@ -101,7 +164,17 @@
       <button id="speak" type="button">合成并播放</button>
       <span id="status" class="status">正在加载引擎…</span>
     </div>
-    <audio id="player" controls></audio>
+    <div id="result" class="result" hidden>
+      <div class="result-head">
+        <button id="play" type="button" class="ghost">▶ 播放</button>
+        <span id="dur" class="status"></span>
+        <a id="download" class="download" download="neutts.wav">下载 WAV</a>
+      </div>
+      <canvas id="wave" class="wave"></canvas>
+      <div id="words" class="words"></div>
+      <p class="hint">点击词或波形上的位置，从那里开始播放。</p>
+    </div>
+    <audio id="player" hidden></audio>
   </section>
   <footer>
     模型权重依 NeuTTS Open License v1.1 使用；请勿用合成语音冒充他人或误导他人。
@@ -111,8 +184,11 @@
 (function () {
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
-  var state = { voices: [], languages: [] };
-  var busy = false;
+  var state = {
+    voices: [], languages: [], busy: false,
+    url: '', samples: null, peaks: null,
+    duration: 0, words: [], activeIndex: -1, raf: 0
+  };
 
   function setStatus(msg, isError) {
     var el = $('status');
@@ -167,11 +243,179 @@
     });
   }
 
+  /* ---------- WAV parsing + waveform ---------- */
+
+  function parsePcm(bytes) {
+    var dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    var pos = 12;
+    while (pos + 8 <= bytes.length) {
+      var id = String.fromCharCode(bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]);
+      var size = dv.getUint32(pos + 4, true);
+      if (id === 'data') {
+        var n = Math.min(size, bytes.length - pos - 8) >> 1;
+        var pcm = new Float32Array(n);
+        for (var i = 0; i < n; i++) pcm[i] = dv.getInt16(pos + 8 + i * 2, true) / 32768;
+        return pcm;
+      }
+      pos += 8 + size + (size & 1);
+    }
+    return null;
+  }
+
+  function computePeaks() {
+    var canvas = $('wave');
+    var cssW = canvas.clientWidth || 600;
+    var cols = Math.max(60, Math.round(cssW));
+    var mins = new Float32Array(cols), maxs = new Float32Array(cols);
+    var pcm = state.samples;
+    if (pcm && pcm.length) {
+      var step = pcm.length / cols;
+      for (var x = 0; x < cols; x++) {
+        var s = Math.floor(x * step);
+        var e = Math.min(pcm.length, Math.floor((x + 1) * step));
+        var mn = 1, mx = -1;
+        for (var i = s; i < e; i++) {
+          var v = pcm[i];
+          if (v < mn) mn = v;
+          if (v > mx) mx = v;
+        }
+        if (e <= s) { mn = 0; mx = 0; }
+        mins[x] = mn; maxs[x] = mx;
+      }
+    }
+    state.peaks = { cols: cols, width: cssW, min: mins, max: maxs };
+  }
+
+  function drawWave() {
+    var canvas = $('wave');
+    var dpr = window.devicePixelRatio || 1;
+    var cssW = canvas.clientWidth || 600;
+    var cssH = canvas.clientHeight || 96;
+    if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+      canvas.width = Math.round(cssW * dpr);
+      canvas.height = Math.round(cssH * dpr);
+    }
+    if (!state.peaks || state.peaks.width !== cssW) computePeaks();
+    var ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssW, cssH);
+    var peaks = state.peaks;
+    if (!peaks) return;
+    var mid = cssH / 2;
+    var t = state.duration ? ($('player').currentTime / state.duration) : 0;
+    var played = Math.max(0, Math.min(1, t));
+    var colW = cssW / peaks.cols;
+    for (var x = 0; x < peaks.cols; x++) {
+      var y1 = mid - peaks.max[x] * mid * 0.92;
+      var y2 = mid - peaks.min[x] * mid * 0.92;
+      if (y2 - y1 < 1) { y1 = mid - 0.5; y2 = mid + 0.5; }
+      ctx.fillStyle = ((x + 0.5) / peaks.cols) <= played ? '#1f6feb' : '#b9c6d8';
+      ctx.fillRect(x * colW, y1, Math.max(1, colW - 1), y2 - y1);
+    }
+    var px = played * cssW;
+    ctx.fillStyle = '#cf222e';
+    ctx.fillRect(px - 0.5, 0, 1, cssH);
+  }
+
+  /* ---------- words + playback ---------- */
+
+  function renderWords() {
+    var box = $('words');
+    box.innerHTML = '';
+    state.words.forEach(function (w, i) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'word';
+      b.dataset.index = String(i);
+      var txt = document.createElement('span');
+      txt.className = 'w';
+      txt.textContent = w.text;
+      var tm = document.createElement('span');
+      tm.className = 't';
+      tm.textContent = w.start.toFixed(2) + '–' + w.end.toFixed(2);
+      b.appendChild(txt);
+      b.appendChild(tm);
+      box.appendChild(b);
+    });
+  }
+
+  function seek(t, shouldPlay) {
+    var p = $('player');
+    if (!state.url) return;
+    p.currentTime = Math.max(0, Math.min(state.duration || 0, t));
+    if (shouldPlay) {
+      var pr = p.play();
+      if (pr && pr.catch) pr.catch(function () {});
+    }
+    drawWave();
+    highlightWord(p.currentTime);
+  }
+
+  function highlightWord(t) {
+    var idx = -1;
+    for (var i = 0; i < state.words.length; i++) {
+      if (t >= state.words[i].start && t < state.words[i].end) { idx = i; break; }
+    }
+    if (idx === state.activeIndex) return;
+    var box = $('words');
+    var old = box.querySelector('.word.active');
+    if (old) old.classList.remove('active');
+    state.activeIndex = idx;
+    if (idx >= 0) {
+      var el = box.querySelector('.word[data-index="' + idx + '"]');
+      if (el) {
+        el.classList.add('active');
+        if (el.offsetTop < box.scrollTop) box.scrollTop = el.offsetTop - 8;
+        else if (el.offsetTop + el.offsetHeight > box.scrollTop + box.clientHeight) {
+          box.scrollTop = el.offsetTop + el.offsetHeight - box.clientHeight + 8;
+        }
+      }
+    }
+  }
+
+  function tick() {
+    drawWave();
+    highlightWord($('player').currentTime);
+    if (!$('player').paused && !$('player').ended) {
+      state.raf = requestAnimationFrame(tick);
+    }
+  }
+
+  function startTick() {
+    if (state.raf) cancelAnimationFrame(state.raf);
+    state.raf = requestAnimationFrame(tick);
+  }
+
+  function setResult(data) {
+    var bin = atob(data.audio || '');
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    var blob = new Blob([bytes], { type: 'audio/wav' });
+    var player = $('player');
+    if (state.url) URL.revokeObjectURL(state.url);
+    state.url = URL.createObjectURL(blob);
+    player.src = state.url;
+    state.samples = parsePcm(bytes);
+    state.duration = data.duration || 0;
+    state.words = (data.words || []).map(function (w) {
+      return { text: String(w.text), start: Number(w.start) || 0, end: Number(w.end) || 0 };
+    });
+    state.activeIndex = -1;
+    state.peaks = null;
+    $('download').href = state.url;
+    $('dur').textContent = state.duration.toFixed(2) + ' 秒 · ' + state.words.length + ' 个词';
+    renderWords();
+    $('result').hidden = false;
+    $('play').textContent = '▶ 播放';
+    computePeaks();
+    drawWave();
+  }
+
   function speak() {
-    if (busy) return;
+    if (state.busy) return;
     var text = $('text').value.trim();
     if (!text) { setStatus('请先输入要朗读的文字', true); return; }
-    busy = true;
+    state.busy = true;
     $('speak').disabled = true;
     var started = Date.now();
     setStatus('正在合成…');
@@ -187,22 +431,19 @@
           throw new Error(msg);
         });
       }
-      return r.arrayBuffer();
-    }).then(function (buf) {
-      var blob = new Blob([buf], { type: 'audio/wav' });
-      var player = $('player');
-      if (player.dataset.url) URL.revokeObjectURL(player.dataset.url);
-      var url = URL.createObjectURL(blob);
-      player.dataset.url = url;
-      player.src = url;
+      return r.json();
+    }).then(function (data) {
+      setResult(data);
       var secs = ((Date.now() - started) / 1000).toFixed(1);
       setStatus('合成完成，用时 ' + secs + ' 秒');
-      var p = player.play();
-      if (p && p.catch) p.catch(function () {});
+      var p = $('player');
+      p.currentTime = 0;
+      var pr = p.play();
+      if (pr && pr.catch) pr.catch(function () {});
     }).catch(function (e) {
       setStatus('合成失败：' + (e && e.message ? e.message : String(e)), true);
     }).then(function () {
-      busy = false;
+      state.busy = false;
       $('speak').disabled = false;
     });
   }
@@ -214,6 +455,48 @@
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') speak();
   });
 
+  $('play').addEventListener('click', function () {
+    var p = $('player');
+    if (!state.url) return;
+    if (p.paused || p.ended) {
+      if (p.ended) p.currentTime = 0;
+      var pr = p.play();
+      if (pr && pr.catch) pr.catch(function () {});
+    } else {
+      p.pause();
+    }
+  });
+
+  $('wave').addEventListener('click', function (ev) {
+    if (!state.url) return;
+    var rect = this.getBoundingClientRect();
+    var ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+    seek(ratio * state.duration, true);
+  });
+
+  $('words').addEventListener('click', function (ev) {
+    var el = ev.target.closest ? ev.target.closest('.word') : null;
+    if (!el) return;
+    var w = state.words[Number(el.dataset.index)];
+    if (w) seek(w.start, true);
+  });
+
+  $('player').addEventListener('play', function () {
+    $('play').textContent = '⏸ 暂停';
+    startTick();
+  });
+  $('player').addEventListener('pause', function () {
+    $('play').textContent = '▶ 播放';
+    drawWave();
+    highlightWord($('player').currentTime);
+  });
+  $('player').addEventListener('ended', function () {
+    $('play').textContent = '▶ 播放';
+    drawWave();
+    highlightWord(state.duration + 1);
+  });
+  window.addEventListener('resize', function () { state.peaks = null; drawWave(); });
+
   loadMeta();
 
   (function selftest() {
@@ -224,26 +507,38 @@
       report({ ok: document.title === 'NeuTTS 本地语音' && !!$('speak'), mode: mode, title: document.title });
       return;
     }
-    fetch('/api/voices').then(function (r) { return r.json(); }).then(function (data) {
-      var voices = (data && data.voices) || [];
-      var pick = voices.filter(function (v) { return v.language === 'zh'; })[0] || voices[0];
-      if (!pick) throw new Error('没有可用音色');
-      var text = pick.language === 'zh'
-        ? '你好，欢迎使用本地语音合成。'
-        : 'Hello, this is a local speech synthesis test.';
+    function synth(pick, text) {
       return fetch('/api/synthesize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: text, language: pick.language, voice: pick.id })
       }).then(function (r) {
-        return r.arrayBuffer().then(function (buf) {
-          var bytes = new Uint8Array(buf);
-          var head = new TextDecoder().decode(bytes.slice(0, 4));
-          if (!r.ok) {
-            report({ ok: false, mode: mode, status: r.status, voice: pick.id, body: new TextDecoder().decode(bytes).slice(0, 200) });
-            return;
-          }
-          report({ ok: head === 'RIFF' && buf.byteLength > 8000, mode: mode, status: r.status, voice: pick.id, bytes: buf.byteLength, magic: head });
+        return r.text().then(function (t) {
+          if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + t.slice(0, 160));
+          var data = JSON.parse(t);
+          var bin = atob(data.audio || '');
+          var head = bin.slice(0, 4);
+          var words = (data.words || []).length;
+          return {
+            ok: head === 'RIFF' && bin.length > 8000 && words > 0,
+            voice: pick.id, lang: pick.language, bytes: bin.length, words: words, head: head
+          };
+        });
+      });
+    }
+    fetch('/api/voices').then(function (r) { return r.json(); }).then(function (data) {
+      var voices = (data && data.voices) || [];
+      var zh = voices.filter(function (v) { return v.language === 'zh'; })[0] || voices[0];
+      var ja = voices.filter(function (v) { return v.language === 'ja'; })[0];
+      if (!zh) throw new Error('没有可用音色');
+      var zhText = zh.language === 'zh' ? '你好，欢迎使用本地语音合成。' : 'Hello, this is a local speech synthesis test.';
+      return synth(zh, zhText).then(function (zhRes) {
+        if (!ja) {
+          report({ ok: false, mode: mode, zh: zhRes, error: '缺少日语可用音色（词典未随包）' });
+          return;
+        }
+        return synth(ja, 'こんにちは、これはテストです。').then(function (jaRes) {
+          report({ ok: zhRes.ok && jaRes.ok, mode: mode, zh: zhRes, ja: jaRes });
         });
       });
     }).catch(function (e) {
