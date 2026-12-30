@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # 校验 Go 二进制：
 #   1) GLIBC 符号版本不高于 2.35（ubuntu-22.04 基线，覆盖用户本机 2.38）
-#   2) 链接期不依赖 libwebkit2gtk（运行时由 webview.h dlopen 4.1/4.0）
-#   3) 链接了 gtk3
+#   2) 链接 libwebkit2gtk-4.1（不是 4.0；用户本机只装了 4.1）
+#   3) 链接 gtk3
 set -euo pipefail
 BIN="${1:?usage: verify-binary.sh <path-to-binary>}"
 test -x "$BIN"
@@ -19,8 +19,12 @@ if [ -n "$MAXSYM" ]; then
   fi
 fi
 
-if readelf -d "$BIN" | grep -qi 'libwebkit2gtk'; then
-  echo "ERROR: $BIN links libwebkit2gtk at link time (runtime dlopen is expected)" >&2
+if readelf -d "$BIN" | grep -qi 'libwebkit2gtk-4\.0'; then
+  echo "ERROR: $BIN links libwebkit2gtk-4.0 (only 4.1 is available on target machines)" >&2
+  exit 1
+fi
+if ! readelf -d "$BIN" | grep -qi 'libwebkit2gtk-4\.1'; then
+  echo "ERROR: $BIN does not link libwebkit2gtk-4.1" >&2
   exit 1
 fi
 if ! readelf -d "$BIN" | grep -qi 'libgtk-3'; then

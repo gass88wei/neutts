@@ -46,8 +46,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libwebkit2gtk-4.0-dev libgtk-3-dev xvfb bubblewrap
-          pkg-config --modversion webkit2gtk-4.0 gtk+-3.0
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libgtk-3-dev xvfb bubblewrap
+          pkg-config --modversion webkit2gtk-4.1 gtk+-3.0
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -65,7 +65,7 @@ jobs:
           cd ..
           ls -lh dist/neutts-app
 
-      - name: Guard Go binary (GLIBC <= 2.35, no link-time webkit2gtk, links gtk3)
+      - name: Guard Go binary (GLIBC <= 2.35, links webkit2gtk-4.1 + gtk3)
         run: bash scripts/verify-binary.sh dist/neutts-app
 
       - name: Verify native window + embedded page under Xvfb (no engine needed)
@@ -88,7 +88,7 @@ jobs:
           "$STAGE/runtime/python/bin/python3" --version
           "$STAGE/runtime/python/bin/python3" -m pip install --quiet --no-compile --no-cache-dir \
             --only-binary=:all: --target "$STAGE/runtime/pylibs" "neutts==2.1.0"
-          ls "$STAGE/runtime/pylibs" | head -20
+          find "$STAGE/runtime/pylibs" -maxdepth 1 -mindepth 1 | head -20
           du -sh "$STAGE/runtime"
 
       - name: Download NeuTTS Mini 1 weights from Hugging Face (gated repo, needs HF_TOKEN secret)
