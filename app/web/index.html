@@ -138,6 +138,40 @@
   .word.active { background: #1f6feb; border-color: #1f6feb; color: #fff; }
   .word.active .t { color: #dbeafe; }
   .hint { margin: 8px 0 0; font-size: 12px; color: #8b949e; }
+  .voice-bar { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+  .small { height: 32px; padding: 0 12px; font-size: 13px; }
+  .hint-inline { font-size: 12px; color: #8b949e; }
+  .clone-panel {
+    margin-top: 12px;
+    padding: 14px;
+    border: 1px solid #d0d7de;
+    border-radius: 10px;
+    background: #f8fafc;
+  }
+  .clone-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; margin-bottom: 10px; font-size: 14px; }
+  .clone-row { margin-top: 0; }
+  .clone-field { margin-top: 12px; }
+  input[type="text"] {
+    width: 100%;
+    height: 36px;
+    padding: 0 10px;
+    font: inherit;
+    font-size: 14px;
+    border: 1px solid #d0d7de;
+    border-radius: 8px;
+    outline: none;
+    background: #fff;
+    color: inherit;
+  }
+  input[type="text"]:focus { border-color: #2f81f7; box-shadow: 0 0 0 3px rgba(47, 129, 247, 0.15); }
+  input[type="file"] { display: block; margin-top: 2px; font: inherit; font-size: 13px; color: #57606a; max-width: 100%; }
+  textarea.short { min-height: 60px; font-size: 14px; }
+  .clone-list { margin-top: 14px; padding-top: 10px; border-top: 1px solid #e3e6ea; }
+  .clone-list-title { font-size: 12px; color: #8b949e; margin-bottom: 4px; }
+  .clone-item { display: flex; align-items: center; gap: 10px; padding: 4px 0; font-size: 13px; }
+  .clone-item .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .danger { height: 28px; padding: 0 10px; font-size: 12px; font-weight: 400; color: #cf222e; border: 1px solid #cf222e; background: #fff; }
+  .danger:hover { background: #ffebe9; }
   footer { margin-top: 14px; font-size: 12px; color: #8b949e; line-height: 1.7; }
 </style>
 </head>
@@ -161,6 +195,44 @@
         <select id="voice"></select>
       </div>
     </div>
+    <div class="voice-bar">
+      <button id="clone-toggle" type="button" class="ghost small">＋ 克隆音色</button>
+      <span class="hint-inline">用自己的 5–8 秒录音创建新音色，之后可在“音色”里选择</span>
+    </div>
+    <div id="clone-panel" class="clone-panel" hidden>
+      <div class="clone-head">
+        <strong>克隆音色</strong>
+        <span class="hint-inline">录音只在本机处理、不会上传；仅可克隆你有权使用的声音。</span>
+      </div>
+      <div class="row clone-row">
+        <div class="field">
+          <label for="clone-name">音色名称</label>
+          <input id="clone-name" type="text" maxlength="32" placeholder="例如：我的声音">
+        </div>
+        <div class="field">
+          <label for="clone-lang">录音语言</label>
+          <select id="clone-lang"></select>
+        </div>
+      </div>
+      <div class="field clone-field">
+        <label for="clone-audio">参考音频（5–8 秒清晰单人，最多 20 秒；WAV / MP3 / FLAC / OGG）</label>
+        <input id="clone-audio" type="file" accept=".wav,.mp3,.flac,.ogg,audio/*">
+        <span id="clone-file" class="hint-inline"></span>
+      </div>
+      <div class="field clone-field">
+        <label for="clone-text">参考文本（逐字填写录音里说出的内容）</label>
+        <textarea id="clone-text" class="short" maxlength="600" placeholder="例如：你好，这是我的声音样本，请保持周围安静。"></textarea>
+      </div>
+      <div class="actions">
+        <button id="clone-submit" type="button">创建音色</button>
+        <button id="clone-cancel" type="button" class="ghost">取消</button>
+        <span id="clone-status" class="status"></span>
+      </div>
+      <div id="clone-list" class="clone-list" hidden>
+        <div class="clone-list-title">已有的自定义音色</div>
+        <div id="clone-items"></div>
+      </div>
+    </div>
     <div class="actions">
       <button id="speak" type="button">合成并播放</button>
       <span id="status" class="status">正在加载引擎…</span>
@@ -178,7 +250,7 @@
     <audio id="player" hidden></audio>
   </section>
   <footer>
-    模型权重依 NeuTTS Open License v1.1 使用；请勿用合成语音冒充他人或误导他人。
+    模型权重依 NeuTTS Open License v1.1 使用；请勿用合成语音或克隆音色冒充他人、误导他人。
   </footer>
 </main>
 <script>
@@ -186,7 +258,7 @@
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
   var state = {
-    voices: [], languages: [], busy: false,
+    voices: [], languages: [], busy: false, cloneBusy: false,
     url: '', audioB64: '', samples: null, peaks: null,
     duration: 0, words: [], activeIndex: -1, raf: 0
   };
@@ -204,20 +276,65 @@
     el.classList.toggle('over', n >= 2000);
   }
 
+  function langName(code) {
+    var hit = state.languages.filter(function (l) { return l.code === code; })[0];
+    return hit ? hit.name : code;
+  }
+
   function fillVoices() {
     var lang = $('lang').value;
     var sel = $('voice');
     var prev = sel.value;
     sel.innerHTML = '';
-    var list = state.voices.filter(function (v) { return v.language === lang; });
-    if (!list.length) list = state.voices;
-    list.forEach(function (v) {
-      var o = document.createElement('option');
-      o.value = v.id;
-      o.textContent = v.label || v.id;
-      sel.appendChild(o);
+    var custom = state.voices.filter(function (v) { return v.custom; });
+    var builtin = state.voices.filter(function (v) { return !v.custom && v.language === lang; });
+    if (!builtin.length) builtin = state.voices.filter(function (v) { return !v.custom; });
+    function addGroup(label, list) {
+      if (!list.length) return;
+      var g = document.createElement('optgroup');
+      g.label = label;
+      list.forEach(function (v) {
+        var o = document.createElement('option');
+        o.value = v.id;
+        o.textContent = v.label || v.id;
+        g.appendChild(o);
+      });
+      sel.appendChild(g);
+    }
+    addGroup('我的音色', custom);
+    addGroup('内置音色', builtin);
+    var all = custom.concat(builtin);
+    if (all.some(function (v) { return v.id === prev; })) sel.value = prev;
+    else if (builtin.length) sel.value = builtin[0].id;
+    renderCloneList();
+  }
+
+  function renderCloneList() {
+    var custom = state.voices.filter(function (v) { return v.custom; });
+    $('clone-list').hidden = custom.length === 0;
+    var box = $('clone-items');
+    box.innerHTML = '';
+    custom.forEach(function (v) {
+      var row = document.createElement('div');
+      row.className = 'clone-item';
+      var nm = document.createElement('span');
+      nm.className = 'name';
+      nm.textContent = (v.label || v.id) + '（' + langName(v.language) + '录音）';
+      row.appendChild(nm);
+      var del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'danger';
+      del.textContent = '删除';
+      del.addEventListener('click', function () { removeVoice(v); });
+      row.appendChild(del);
+      box.appendChild(row);
     });
-    if (list.some(function (v) { return v.id === prev; })) sel.value = prev;
+  }
+
+  function setCloneStatus(msg, isError) {
+    var el = $('clone-status');
+    el.textContent = msg;
+    el.classList.toggle('error', !!isError);
   }
 
   function loadMeta() {
@@ -228,15 +345,25 @@
       state.voices = data.voices || [];
       state.languages = data.languages || [];
       var langSel = $('lang');
+      var cloneLang = $('clone-lang');
+      var keepLang = langSel.value;
+      var keepClone = cloneLang.value;
       langSel.innerHTML = '';
+      cloneLang.innerHTML = '';
       state.languages.forEach(function (l) {
         var o = document.createElement('option');
         o.value = l.code;
         o.textContent = l.name;
         langSel.appendChild(o);
+        var o2 = document.createElement('option');
+        o2.value = l.code;
+        o2.textContent = l.name;
+        cloneLang.appendChild(o2);
       });
       var codes = state.languages.map(function (l) { return l.code; });
-      langSel.value = codes.indexOf('zh') >= 0 ? 'zh' : (codes[0] || 'en');
+      if (codes.indexOf(keepLang) >= 0) langSel.value = keepLang;
+      else langSel.value = codes.indexOf('zh') >= 0 ? 'zh' : (codes[0] || 'en');
+      cloneLang.value = codes.indexOf(keepClone) >= 0 ? keepClone : langSel.value;
       fillVoices();
       setStatus('就绪');
     }).catch(function (e) {
@@ -449,6 +576,80 @@
     });
   }
 
+  function readAsBase64(file) {
+    return new Promise(function (resolve, reject) {
+      var fr = new FileReader();
+      fr.onload = function () {
+        var s = String(fr.result || '');
+        var i = s.indexOf(',');
+        resolve(i >= 0 ? s.slice(i + 1) : s);
+      };
+      fr.onerror = function () { reject(new Error('读取文件失败')); };
+      fr.readAsDataURL(file);
+    });
+  }
+
+  function readJsonResponse(r) {
+    return r.text().then(function (t) {
+      var data = {};
+      try { data = JSON.parse(t); } catch (_) {}
+      if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+      return data;
+    });
+  }
+
+  function submitClone() {
+    if (state.cloneBusy) return;
+    var name = $('clone-name').value.trim();
+    var transcript = $('clone-text').value.trim();
+    var lang = $('clone-lang').value;
+    var file = $('clone-audio').files && $('clone-audio').files[0];
+    if (!name) { setCloneStatus('请给音色起个名字', true); return; }
+    if (!file) { setCloneStatus('请选择参考音频文件', true); return; }
+    if (!transcript) { setCloneStatus('请填写参考文本（录音里逐字说出的内容）', true); return; }
+    if (file.size > 20 * 1024 * 1024) { setCloneStatus('音频文件过大（最多 20 MB）', true); return; }
+    state.cloneBusy = true;
+    $('clone-submit').disabled = true;
+    setCloneStatus('正在处理录音并创建音色，首次使用会多花几秒…');
+    readAsBase64(file).then(function (b64) {
+      return fetch('/api/voices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name, language: lang, transcript: transcript, audio: b64 })
+      });
+    }).then(readJsonResponse).then(function (data) {
+      var id = data.voice && data.voice.id;
+      var label = (data.voice && data.voice.label) || name;
+      $('clone-name').value = '';
+      $('clone-text').value = '';
+      $('clone-audio').value = '';
+      $('clone-file').textContent = '';
+      return loadMeta().then(function () {
+        if (id) $('voice').value = id;
+        var tips = (data.warnings || []).join(' ');
+        setCloneStatus('已创建音色「' + label + '」，可在音色列表“我的音色”里选择。' + (tips ? ' 提示：' + tips : ''));
+        setStatus('已创建音色并选中：' + label);
+      });
+    }).catch(function (e) {
+      setCloneStatus('创建失败：' + (e && e.message ? e.message : String(e)), true);
+    }).then(function () {
+      state.cloneBusy = false;
+      $('clone-submit').disabled = false;
+    });
+  }
+
+  function removeVoice(v) {
+    if (state.cloneBusy) return;
+    state.cloneBusy = true;
+    setCloneStatus('正在删除音色…');
+    fetch('/api/voices/' + encodeURIComponent(v.id), { method: 'DELETE' })
+      .then(readJsonResponse)
+      .then(function () { return loadMeta(); })
+      .then(function () { setCloneStatus('已删除音色「' + (v.label || v.id) + '」'); })
+      .catch(function (e) { setCloneStatus('删除失败：' + (e && e.message ? e.message : String(e)), true); })
+      .then(function () { state.cloneBusy = false; });
+  }
+
   $('download').addEventListener('click', function () {
     if (!state.audioB64) return;
     var d = new Date();
@@ -475,6 +676,20 @@
 
   $('speak').addEventListener('click', speak);
   $('lang').addEventListener('change', fillVoices);
+  $('clone-toggle').addEventListener('click', function () {
+    var panel = $('clone-panel');
+    panel.hidden = !panel.hidden;
+    if (!panel.hidden) {
+      $('clone-lang').value = $('lang').value;
+      $('clone-name').focus();
+    }
+  });
+  $('clone-cancel').addEventListener('click', function () { $('clone-panel').hidden = true; });
+  $('clone-audio').addEventListener('change', function () {
+    var f = this.files && this.files[0];
+    $('clone-file').textContent = f ? (f.name + ' · ' + (f.size / 1048576).toFixed(2) + ' MB') : '';
+  });
+  $('clone-submit').addEventListener('click', submitClone);
   $('text').addEventListener('input', updateCount);
   $('text').addEventListener('keydown', function (e) {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') speak();
@@ -530,7 +745,11 @@
     var report = function (o) { window.neuttsReport(JSON.stringify(o)); };
     var paintNote = '';
     if (mode === 'ui') {
-      report({ ok: document.title === 'NeuTTS 本地语音' && !!$('speak'), mode: mode, title: document.title });
+      report({
+        ok: document.title === 'NeuTTS 本地语音' && !!$('speak') && !!$('clone-toggle') &&
+          !!$('clone-panel') && !!$('clone-submit'),
+        mode: mode, title: document.title
+      });
       return;
     }
     function synth(pick, text) {
@@ -551,6 +770,59 @@
             audio: data.audio || '', raw: data
           };
         });
+      });
+    }
+    function cloneTest(zh) {
+      var refText = zh.language === 'zh'
+        ? '你好，欢迎使用本地语音合成。这是一段用来测试音色克隆功能的参考录音，请保持周围安静。'
+        : 'Hello, welcome to local speech synthesis. This recording is used to test voice cloning, so please keep quiet.';
+      var vid = '';
+      return synth(zh, refText).then(function (refRes) {
+        return fetch('/api/voices', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: '自检克隆音色', language: zh.language, transcript: refText, audio: refRes.audio })
+        });
+      }).then(readJsonResponse).then(function (data) {
+        vid = (data.voice && data.voice.id) || '';
+        if (!vid) throw new Error('创建克隆音色未返回 id');
+        return loadMeta();
+      }).then(function () {
+        var option = Array.prototype.some.call($('voice').options, function (o) { return o.value === vid; });
+        var listed = state.voices.some(function (v) { return v.id === vid && v.custom; });
+        $('voice').value = vid;
+        var picked = $('voice').value === vid;
+        return fetch('/api/synthesize', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: zh.language === 'zh' ? '克隆音色自检成功。' : 'The cloned voice works.',
+            language: zh.language, voice: vid
+          })
+        }).then(function (r) {
+          return r.text().then(function (t) {
+            var d = {};
+            try { d = JSON.parse(t); } catch (_) {}
+            var bin = atob(d.audio || '');
+            return {
+              ok: option && listed && picked && bin.slice(0, 4) === 'RIFF' && bin.length > 8000 && (d.words || []).length > 0,
+              voice: vid, option: option, listed: listed, picked: picked, bytes: bin.length,
+              head: bin.slice(0, 4), words: (d.words || []).length, error: d.error || ''
+            };
+          });
+        });
+      }).then(function (res) {
+        return fetch('/api/voices/' + encodeURIComponent(vid), { method: 'DELETE' })
+          .then(readJsonResponse)
+          .then(function () { return loadMeta(); })
+          .then(function () {
+            var gone = !state.voices.some(function (v) { return v.id === vid; });
+            res.deleted = gone;
+            res.ok = res.ok && gone;
+            return res;
+          });
+      }).catch(function (e) {
+        return { ok: false, error: String(e) };
       });
     }
     fetch('/api/voices').then(function (r) { return r.json(); }).then(function (data) {
@@ -587,10 +859,13 @@
             return;
           }
           return window.neuttsSaveWav('neutts-selftest-' + Date.now() + '.wav', zhRes.audio).then(function (path) {
-            report({
-              ok: zhRes.ok && jaRes.ok && renderOk && !!path, mode: mode,
-              zh: clean(zhRes), ja: clean(jaRes), words: state.words.length,
-              painted: painted, renderOk: renderOk, paintError: paintNote, saved: String(path)
+            return cloneTest(zh).then(function (cloneRes) {
+              report({
+                ok: zhRes.ok && jaRes.ok && renderOk && !!path && cloneRes.ok, mode: mode,
+                zh: clean(zhRes), ja: clean(jaRes), words: state.words.length,
+                painted: painted, renderOk: renderOk, paintError: paintNote, saved: String(path),
+                clone: cloneRes
+              });
             });
           });
         });
